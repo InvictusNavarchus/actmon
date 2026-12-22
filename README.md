@@ -150,8 +150,9 @@ Actmon creates private snapshot and control directories beneath that parent.
 **Upload only the published `backups/` directory**, not its parent or live database.
 For Homekeep, select only that published directory. Actmon does not configure uploads.
 
-Manual commands do not schedule backups, and old snapshots are not automatically
-deleted. See [backups and recovery](docs/backups.md) for destination requirements,
+Manual commands do not schedule backups, and delete old snapshots only when given
+`--keep N`. The packaged daily job keeps the newest seven. See
+[backups and recovery](docs/backups.md) for destination requirements,
 verification, restoration, and retention.
 
 ## Documentation

@@ -2,6 +2,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    num::NonZeroUsize,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
@@ -22,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 const DATABASE: &str = "activity.db";
 const MANIFEST: &str = "manifest.json";
-const TARGET: usize = 7;
+const EXPIRED: &str = "expired-";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Coverage {
@@ -65,9 +66,6 @@ pub struct Status {
     pub state: State,
     pub last_success_age_seconds: Option<f64>,
     pub snapshot_directories: usize,
-    pub retention_target: usize,
-    pub excess_snapshots: usize,
-    pub automatic_deletion: bool,
 }
 
 #[derive(Clone)]
@@ -161,15 +159,15 @@ pub fn status(destination: &Path) -> Result<Status> {
             .map(|s| (crate::clock::now().utc_us - s.published_utc_us) as f64 / 1_000_000.0),
         state,
         snapshot_directories: count,
-        retention_target: TARGET,
-        excess_snapshots: count.saturating_sub(TARGET),
-        automatic_deletion: false,
     })
 }
 
+/// Publish a snapshot, then delete the oldest ones beyond `keep`, counting the
+/// new one. `None` deletes nothing.
 pub fn create(
     database: &Path,
     destination: &Path,
+    keep: Option<NonZeroUsize>,
     timeout: Duration,
     stop: Arc<AtomicBool>,
 ) -> Result<Status> {
@@ -179,7 +177,7 @@ pub fn create(
             .context("timeout too large")?,
         stop,
     };
-    create_with_progress(database, destination, budget, |_| {})
+    create_with_progress(database, destination, keep, budget, |_| {})
 }
 
 // Observe completed copy steps internally so tests can coordinate cancellation
@@ -187,6 +185,7 @@ pub fn create(
 fn create_with_progress(
     database: &Path,
     destination: &Path,
+    keep: Option<NonZeroUsize>,
     budget: Budget,
     mut on_step: impl FnMut(StepResult),
 ) -> Result<Status> {
@@ -256,14 +255,58 @@ fn create_with_progress(
     write_state(&control, &state)
         .context("save backup outcome; inspect published directory if this fails")?;
     outcome?;
-    let report = status(&destination)?;
-    if report.excess_snapshots > 0 {
-        tracing::warn!(
-            excess = report.excess_snapshots,
-            "retention target exceeded; automatic deletion disabled without reader coordination"
-        );
+    // Only a verified, recorded publication may expire older snapshots.
+    if let (Some(keep), Some(success)) = (keep, &state.last_success) {
+        prune(&destination, &control, &success.snapshot, keep)
+            .context("new snapshot published, but removing old snapshots failed")?;
     }
-    Ok(report)
+    status(&destination)
+}
+
+/// Publication time from a name produced by `publish`; `None` for anything else.
+fn snapshot_time(name: &str) -> Option<i64> {
+    let (time, suffix) = name.strip_prefix("snapshot-")?.split_once("-staging-")?;
+    let generated = time.bytes().all(|b| b.is_ascii_digit())
+        && suffix.len() == 6
+        && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
+    if generated { time.parse().ok() } else { None }
+}
+
+// The caller holds the destination lock. Snapshots leave the published directory
+// by atomic rename, so an interrupted deletion never exposes a partial one there;
+// the next prune removes whatever was left in the control directory.
+fn prune(destination: &Path, control: &Path, newest: &Path, keep: NonZeroUsize) -> Result<()> {
+    let mut older = Vec::new();
+    for entry in fs::read_dir(destination)? {
+        let entry = entry?;
+        // The new snapshot is kept by identity: a clock set backwards could
+        // otherwise make it sort as the oldest.
+        if !entry.file_type()?.is_dir() || entry.path() == newest {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str()
+            && let Some(time) = snapshot_time(name)
+        {
+            older.push((time, name.to_owned()));
+        }
+    }
+    older.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, name) in older.iter().skip(keep.get() - 1) {
+        fs::rename(
+            destination.join(name),
+            control.join(format!("{EXPIRED}{name}")),
+        )?;
+        tracing::info!(snapshot=%name, "old snapshot expired");
+    }
+    sync_dir(destination)?;
+    sync_dir(control)?;
+    for entry in fs::read_dir(control)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with(EXPIRED) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn publish(

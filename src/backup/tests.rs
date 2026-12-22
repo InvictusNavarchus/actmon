@@ -23,6 +23,7 @@ fn make(path: &Path, dest: &Path) -> Status {
     create(
         path,
         dest,
+        None,
         Duration::from_secs(5),
         Arc::new(AtomicBool::new(false)),
     )
@@ -107,6 +108,7 @@ fn failed_attempt_preserves_success_and_cleans_owned_staging() {
         create(
             &path,
             &dest,
+            None,
             Duration::ZERO,
             Arc::new(AtomicBool::new(false))
         )
@@ -161,7 +163,7 @@ fn refuses_overlap_foreign_database_and_destination_reuse() {
     let root = tempfile::tempdir().unwrap();
     let (path, _store) = source(root.path());
     let stop = || Arc::new(AtomicBool::new(false));
-    assert!(create(&path, root.path(), Duration::from_secs(5), stop()).is_err());
+    assert!(create(&path, root.path(), None, Duration::from_secs(5), stop()).is_err());
     let dest = root.path().join("published");
     make(&path, &dest);
     let other = root.path().join("other.db");
@@ -170,13 +172,13 @@ fn refuses_overlap_foreign_database_and_destination_reuse() {
         .execute_batch("create table foreign_data(x);")
         .unwrap();
     assert!(
-        create(&other, &dest, Duration::from_secs(5), stop())
+        create(&other, &dest, None, Duration::from_secs(5), stop())
             .unwrap_err()
             .to_string()
             .contains("different database")
     );
     let foreign_dest = root.path().join("foreign");
-    assert!(create(&other, &foreign_dest, Duration::from_secs(5), stop()).is_err());
+    assert!(create(&other, &foreign_dest, None, Duration::from_secs(5), stop()).is_err());
     assert_eq!(fs::read_dir(foreign_dest).unwrap().count(), 0);
 }
 
@@ -193,6 +195,7 @@ fn concurrent_backup_is_refused_without_overwriting_attempt_state() {
     let error = create(
         &path,
         &dest,
+        None,
         Duration::from_secs(5),
         Arc::new(AtomicBool::new(false)),
     )
@@ -214,8 +217,18 @@ fn publication_never_replaces_existing_directory() {
     assert_eq!(fs::read_dir(published).unwrap().count(), 0);
 }
 
+fn make_keeping(path: &Path, dest: &Path, keep: usize) -> Result<Status> {
+    create(
+        path,
+        dest,
+        NonZeroUsize::new(keep),
+        Duration::from_secs(5),
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
 #[test]
-fn excess_snapshots_are_reported_but_never_deleted() {
+fn snapshots_accumulate_without_keep() {
     let root = tempfile::tempdir().unwrap();
     let (path, _store) = source(root.path());
     let dest = root.path().join("published");
@@ -223,11 +236,84 @@ fn excess_snapshots_are_reported_but_never_deleted() {
     for _ in 0..7 {
         make(&path, &dest);
     }
-    let report = status(&dest).unwrap();
-    assert_eq!(report.snapshot_directories, 8);
-    assert_eq!(report.excess_snapshots, 1);
-    assert!(!report.automatic_deletion);
+    assert_eq!(status(&dest).unwrap().snapshot_directories, 8);
     verify(&first).unwrap();
+}
+
+#[test]
+fn keep_removes_only_the_oldest_generated_snapshots() {
+    let root = tempfile::tempdir().unwrap();
+    let (path, _store) = source(root.path());
+    let dest = root.path().join("published");
+    let snapshots: Vec<_> = (0..4)
+        .map(|_| make(&path, &dest).state.last_success.unwrap().snapshot)
+        .collect();
+    let unrelated = [
+        "snapshot-1-keepme",
+        "snapshot-1-staging-abc",
+        "snapshot-+1-staging-abcdef",
+        "notes",
+    ];
+    for name in unrelated {
+        fs::create_dir(dest.join(name)).unwrap();
+    }
+    fs::write(dest.join("snapshot-1-staging-abcdef"), b"file").unwrap();
+    std::os::unix::fs::symlink(&snapshots[3], dest.join("snapshot-2-staging-abcdef")).unwrap();
+    // Left behind by a deletion interrupted after the rename.
+    let control = control_path(&dest).unwrap();
+    let leftover = control.join("expired-snapshot-0-staging-abcdef");
+    fs::create_dir(&leftover).unwrap();
+
+    let report = make_keeping(&path, &dest, 3).unwrap();
+    assert!(!snapshots[0].exists());
+    assert!(!snapshots[1].exists());
+    for kept in [
+        &snapshots[2],
+        &snapshots[3],
+        &report.state.last_success.unwrap().snapshot,
+    ] {
+        verify(kept).unwrap();
+    }
+    for name in unrelated {
+        assert!(dest.join(name).is_dir());
+    }
+    assert!(dest.join("snapshot-1-staging-abcdef").is_file());
+    assert!(dest.join("snapshot-2-staging-abcdef").is_symlink());
+    assert!(!leftover.exists());
+}
+
+#[test]
+fn new_snapshot_survives_a_clock_set_backwards() {
+    let root = tempfile::tempdir().unwrap();
+    let (path, _store) = source(root.path());
+    let dest = root.path().join("published");
+    make(&path, &dest);
+    let future = dest.join(format!("snapshot-{}-staging-abcdef", i64::MAX));
+    fs::create_dir(&future).unwrap();
+    let report = make_keeping(&path, &dest, 1).unwrap();
+    assert_eq!(report.snapshot_directories, 1);
+    verify(&report.state.last_success.unwrap().snapshot).unwrap();
+}
+
+#[test]
+fn failed_backup_deletes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (path, _store) = source(root.path());
+    let dest = root.path().join("published");
+    for _ in 0..3 {
+        make(&path, &dest);
+    }
+    assert!(
+        create(
+            &path,
+            &dest,
+            NonZeroUsize::new(1),
+            Duration::ZERO,
+            Arc::new(AtomicBool::new(false))
+        )
+        .is_err()
+    );
+    assert_eq!(status(&dest).unwrap().snapshot_directories, 3);
 }
 
 fn pad_source(store: &Store) {
@@ -278,6 +364,7 @@ fn cancellation_after_first_copy_step_stops_before_next_step() {
     let result = create_with_progress(
         &path,
         &dest,
+        None,
         Budget {
             deadline: Instant::now() + Duration::from_secs(5),
             stop,
@@ -313,6 +400,7 @@ fn deadline_expiring_after_first_copy_step_stops_before_next_step() {
     let result = create_with_progress(
         &path,
         &dest,
+        None,
         Budget {
             deadline,
             stop: Arc::new(AtomicBool::new(false)),
@@ -355,6 +443,7 @@ fn contended_source_fails_without_publication() {
     let result = create(
         &path,
         &dest,
+        None,
         Duration::from_secs(5),
         Arc::new(AtomicBool::new(false)),
     );
@@ -376,6 +465,7 @@ fn validation_failure_never_publishes_and_keeps_last_good_snapshot() {
     let error = create(
         &path,
         &dest,
+        None,
         Duration::from_secs(5),
         Arc::new(AtomicBool::new(false)),
     )

@@ -60,7 +60,23 @@ fn backup_commands_publish_verify_and_report_failed_attempt_without_touching_sou
     assert!(!failed.status.success());
     assert!(!missing.exists());
     assert!(!root.path().join("unused").exists());
-    assert_eq!(fs::read_dir(dest).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
+    let backup_keeping = |keep: &str| {
+        Command::new(env!("CARGO_BIN_EXE_actmon"))
+            .arg("backup")
+            .arg("--database")
+            .arg(&db)
+            .arg("--destination")
+            .arg(&dest)
+            .args(["--keep", keep])
+            .output()
+            .unwrap()
+    };
+    assert!(!backup_keeping("0").status.success());
+    assert!(std::path::Path::new(snapshot).exists());
+    assert!(backup_keeping("1").status.success());
+    assert!(!std::path::Path::new(snapshot).exists());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
 }
 
 #[test]

@@ -253,8 +253,13 @@ OnCalendar=*-*-* 12:00:00
 ```
 
 Reload the manager and restart the timer after editing. This does not change rclone.
-Actmon still reports excess over seven snapshots without deleting anything; pruning
-requires coordination with external readers.
+
+The backup job keeps the newest seven snapshots and permanently deletes older ones.
+To change that, reset `ExecStart=` in a `systemctl edit actmon-backup.service`
+drop-in and repeat the packaged command with another `--keep` value, or without
+`--keep` to delete nothing. See [retention](backups.md#retention-and-scheduling).
+When upgrading from a version without `--keep`, install the new binary before the
+new unit; the old binary rejects the option and the backup would fail.
 
 ## Upgrade or remove
 

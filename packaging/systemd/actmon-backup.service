@@ -10,7 +10,7 @@ UMask=0077
 Environment="ACTMON_DATABASE=/home/invictus/.local/share/actmon/activity.db"
 Environment="ACTMON_BACKUP_DIRECTORY=/home/invictus/.local/share/actmon/backups"
 EnvironmentFile=/etc/actmon/invictus.env
-ExecStart=/usr/local/bin/actmon backup --database ${ACTMON_DATABASE} --destination ${ACTMON_BACKUP_DIRECTORY}
+ExecStart=/usr/local/bin/actmon backup --database ${ACTMON_DATABASE} --destination ${ACTMON_BACKUP_DIRECTORY} --keep 7
 # Longer than the command's 300-second cooperative deadline; still bounds a hang.
 TimeoutStartSec=10min
 TimeoutStopSec=30s

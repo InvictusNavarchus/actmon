@@ -294,12 +294,12 @@ create a verified recovery snapshot before schema migration; its expiry must
 follow an explicit policy rather than counting accidentally as another daily
 snapshot. Preserve previous successful backups after a failed attempt.
 
-Automatic deletion must not race an external reader. Finalize deletion ownership
-and a safe reader/cleanup contract before enabling rotation; the existence of a
-new snapshot alone does not prove an older upload has finished. If no contract
-is established, preserve published snapshots and expose excess retention rather
-than claiming that automatic pruning is safe. This boundary does not authorize
-changes to the user's uploader.
+Actmon owns deletion of its published snapshots. The daily job keeps the newest
+seven and deletes older ones only after a new verified publication. Without that
+limit, daily full copies reached 3.4 GiB within 38 days. There is no completion
+handshake with an uploader: a reader has until seven newer snapshots exist to
+finish with one. Revisit this if an uploader can fall that far behind. This
+boundary does not authorize changes to the user's uploader.
 
 Status should distinguish last attempt, last verified local snapshot, its age and
 coverage, and the last backup error. Restore into a separate location, verify
@@ -390,7 +390,7 @@ Concrete choices for this milestone are:
   over legacy events independently for each axis.
 - Require an explicit database path. The later backup and systemd packaging
   milestones below provide snapshots, service paths, device-permission rules,
-  and daily scheduling. Live deployment and safe backup rotation remain pending.
+  and daily scheduling.
 
 Tests exercise synthetic events, temporary databases, metadata fixtures, process
 shutdown/crashes, and queue saturation. A subsequent foreground smoke test recorded
@@ -409,8 +409,8 @@ A per-destination lock prevents overlapping jobs, and failures preserve earlier
 successful artifacts. Restoration tests use a separate copy after removing the
 original source and exercise both application reads and resumed writes.
 
-The seven-snapshot target is reported but not enforced by deletion: no external
-reader/cleanup contract has been established. The systemd packaging described
+`backup --keep N` enforces retention by count; the packaged daily job keeps seven,
+while manual commands delete nothing by default. The systemd packaging described
 below now supplies daily scheduling and deployment instructions. Installation
 remains an explicit operation; manual backup commands do not enable the timer.
 Pre-migration snapshots will accompany future versioned schema migrations.
@@ -434,5 +434,5 @@ rule syntax using disposable fixtures; it does not deploy them. See
 [systemd deployment](systemd.md) for installation, actual permission/coverage checks,
 recovery validation, path overrides, and removal.
 Service sandbox behavior, SELinux access, reconnects, and suspend/resume still need
-an approved deployment test. Snapshot pruning and pre-migration integration remain
+an approved deployment test. Pre-migration snapshot integration remains
 separate work. Preparing this milestone does not install or start live services.

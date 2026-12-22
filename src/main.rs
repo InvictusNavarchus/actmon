@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -30,13 +31,17 @@ enum Command {
         #[arg(long)]
         details: bool,
     },
-    /// Publish a verified local snapshot. Does not schedule jobs or delete old snapshots.
+    /// Publish a verified local snapshot. Deletes old snapshots only with --keep.
     Backup {
         #[arg(long)]
         database: PathBuf,
         /// Dedicated published directory; upload this directory, not its parent.
         #[arg(long)]
         destination: PathBuf,
+        /// After publishing, delete the oldest snapshots so that this many remain,
+        /// including the new one. Without it, nothing is deleted.
+        #[arg(long)]
+        keep: Option<NonZeroUsize>,
         #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=86400))]
         timeout_seconds: u64,
     },
@@ -117,6 +122,7 @@ fn main() -> Result<()> {
         Command::Backup {
             database,
             destination,
+            keep,
             timeout_seconds,
         } => {
             let stop = Arc::new(AtomicBool::new(false));
@@ -125,6 +131,7 @@ fn main() -> Result<()> {
             let result = actmon::backup::create(
                 &database,
                 &destination,
+                keep,
                 std::time::Duration::from_secs(timeout_seconds),
                 stop,
             )?;

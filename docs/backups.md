@@ -78,11 +78,27 @@ send both streams to the journal when deployed.
 
 ## Retention and scheduling
 
-Seven successful daily snapshots remain the retention target. This command
-reports snapshot directory count and excess over seven, **but deletes nothing**:
-there is no reader/cleanup coordination contract with the independent uploader.
-Repeated manual invocations create additional snapshots, even on the same day.
-Arrange manual cleanup only when no uploader or restore reader uses those files.
+`actmon backup --keep N` publishes a new snapshot, then permanently deletes the
+oldest ones so that N remain, including the new one. Without `--keep`, nothing is
+deleted. The packaged daily job uses `--keep 7`.
+
+- Deletion happens only after the new snapshot is verified, published, and recorded,
+  under the destination lock. A failed backup deletes nothing. If deletion itself
+  fails, the command exits nonzero but the new snapshot remains valid.
+- Only directories with Actmon's generated snapshot names are considered. Manual
+  snapshots in the same destination have the same names, so they count toward N and
+  expire too. **Copy a snapshot elsewhere to keep it.**
+- Expired snapshots are first moved atomically into the control directory, so a
+  partly deleted one never appears in the published directory. The next run with
+  `--keep` removes anything an interrupted deletion left there.
+- The limit is a count, not a size: each snapshot is a full copy, so total usage
+  still grows with the database.
+
+Deletion does not wait for readers. Copy a snapshot before restoring from it, and
+ensure an uploader finishes with each snapshot well before N newer ones exist.
+Deleting local snapshots does not delete copies made by `rclone copy`; `rclone sync`
+would delete them remotely too.
+
 Pre-migration snapshots and their separate expiry policy will be integrated when
 versioned schema migrations are introduced.
 
